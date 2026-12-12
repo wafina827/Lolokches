@@ -123,17 +123,21 @@ class Recognizer:
         self.learned = True
 
     # ---- classification -------------------------------------------------
-    def classify_image(self, image: np.ndarray) -> dict:
-        """image = board-only crop. Returns {square: Piece | None | OBS_UNKNOWN}."""
+    def classify_image(self, image: np.ndarray, flipped: bool = None) -> dict:
+        """image = board-only crop. Returns {square: Piece | None | OBS_UNKNOWN}.
+
+        `flipped` overrides the stored orientation for this frame (used to
+        detect that the board was flipped while playing)."""
         if not self.learned:
             raise RuntimeError("call learn_from_start() first")
+        flipped = self.flipped if flipped is None else flipped
         keys = list(self.templates.keys())
         mat = np.stack([self.templates[k] for k in keys])
         mat_norm = np.linalg.norm(mat, axis=1) + 1e-9
         out = {}
         for sq in chess.SQUARES:
             vec = _vector(_square_patch(image, self.geometry, chess.square_file(sq),
-                                        chess.square_rank(sq), self.flipped))
+                                        chess.square_rank(sq), flipped))
             energy = float(np.linalg.norm(vec) / np.sqrt(vec.size))
             if energy < EMPTY_ENERGY:
                 out[sq] = None

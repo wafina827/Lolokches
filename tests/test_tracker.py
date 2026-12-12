@@ -7,7 +7,29 @@ import chess
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from chess_overlay.tracker import (OBS_UNKNOWN, board_from_observed, fen_from_placement,
-                                   infer, observed_from_board, square_diff)
+                                   infer, observed_from_board, orientation_score,
+                                   square_diff)
+
+
+def test_orientation_score_prefers_the_real_orientation():
+    board = chess.Board()
+    board.push_san("e4")
+    board.push_san("e5")
+    board.push_san("Nf3")
+    upright = observed_from_board(board)
+    # Reading the same pixels upside down is what a stale flip produces.
+    rotated = {sq: upright[chess.square(7 - chess.square_file(sq),
+                                        7 - chess.square_rank(sq))]
+               for sq in chess.SQUARES}
+    good = orientation_score(board_from_observed(upright, chess.WHITE), upright, False)
+    bad = orientation_score(board_from_observed(rotated, chess.WHITE), rotated, False)
+    assert good > bad
+    # With the board flipped on screen the true read is still the plausible one.
+    good_flipped = orientation_score(board_from_observed(upright, chess.WHITE),
+                                     upright, True)
+    bad_flipped = orientation_score(board_from_observed(rotated, chess.WHITE),
+                                    rotated, True)
+    assert good_flipped > bad_flipped
 
 
 def observe_after(board, *moves):

@@ -119,6 +119,34 @@ def square_diff_from_moves(board: chess.Board, moves: list, observed: dict) -> i
     return square_diff(b, observed)
 
 
+def orientation_score(board: chess.Board, observed: dict, flipped: bool) -> int:
+    """Plausibility of reading a board with a given orientation. Higher is better.
+
+    Used when the same pixels could be read upright or upside down: the wrong
+    reading is usually invalid, has pawns on the back ranks, or puts the
+    opponent's pieces on the bottom two ranks where the player sits.
+    """
+    score = 0
+    score += 100 if board.is_valid() else 0
+    kings = sum(1 for c in (chess.WHITE, chess.BLACK)
+                if len(board.pieces(chess.KING, c)) == 1)
+    score += 30 * kings
+    back_pawns = sum(1 for sq in chess.SQUARES
+                     if (p := board.piece_at(sq)) and p.piece_type == chess.PAWN
+                     and chess.square_rank(sq) in (0, 7))
+    score -= 60 * back_pawns
+    bottom = chess.BLACK if flipped else chess.WHITE
+    rows = (6, 7) if flipped else (0, 1)      # screen-bottom ranks
+    for sq in chess.SQUARES:
+        if chess.square_rank(sq) not in rows:
+            continue
+        p = board.piece_at(sq)
+        if p is not None:
+            score += 12 if p.color == bottom else -12
+    score -= sum(1 for v in observed.values() if v == OBS_UNKNOWN)
+    return score
+
+
 def _piece_char(piece) -> str:
     return piece.symbol() if piece else None
 

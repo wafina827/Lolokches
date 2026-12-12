@@ -38,16 +38,29 @@ def draw_piece(img, cx, cy, s, piece_type, white):
         cv2.fillPoly(img, [pts], fill)
         cv2.polylines(img, [pts], True, edge, th)
     elif piece_type == chess.QUEEN:
-        cv2.circle(img, (cx, cy), r, fill, -1)
-        cv2.circle(img, (cx, cy), r, edge, th)
-        cv2.circle(img, (cx, cy), int(r * 0.45), edge, -1)
+        pts = np.array([[cx - int(s * 0.30), cy + int(s * 0.18)],
+                        [cx - int(s * 0.30), cy - int(s * 0.10)],
+                        [cx - int(s * 0.14), cy + int(s * 0.04)],
+                        [cx, cy - int(s * 0.28)],
+                        [cx + int(s * 0.14), cy + int(s * 0.04)],
+                        [cx + int(s * 0.30), cy - int(s * 0.10)],
+                        [cx + int(s * 0.30), cy + int(s * 0.18)]], np.int32)
+        cv2.fillPoly(img, [pts], fill)
+        cv2.polylines(img, [pts], True, edge, th)
+        cv2.rectangle(img, (cx - int(s * 0.26), cy + int(s * 0.16)),
+                      (cx + int(s * 0.26), cy + int(s * 0.28)), fill, -1)
     elif piece_type == chess.KING:
         arm = int(s * 0.10)
         ln = int(s * 0.30)
-        cv2.line(img, (cx - ln, cy), (cx + ln, cy), fill, arm + 2)
-        cv2.line(img, (cx, cy - ln), (cx, cy + ln), fill, arm + 2)
-        cv2.line(img, (cx, cy - ln), (cx, cy + ln), edge, max(1, th - 1))
-        cv2.circle(img, (cx, cy), int(s * 0.12), fill, -1)
+        cv2.line(img, (cx - ln, cy - int(s * 0.02)), (cx + ln, cy - int(s * 0.02)),
+                 fill, arm + 2)
+        cv2.line(img, (cx, cy - ln), (cx, cy + int(s * 0.22)), fill, arm + 2)
+        cv2.line(img, (cx, cy - ln), (cx, cy + int(s * 0.22)), edge, max(1, th - 1))
+        cv2.circle(img, (cx, cy - int(s * 0.02)), int(s * 0.13), fill, -1)
+        cv2.rectangle(img, (cx - int(s * 0.20), cy + int(s * 0.18)),
+                      (cx + int(s * 0.20), cy + int(s * 0.28)), fill, -1)
+        cv2.rectangle(img, (cx - int(s * 0.20), cy + int(s * 0.18)),
+                      (cx + int(s * 0.20), cy + int(s * 0.28)), edge, th)
 
 
 def render(board, size=640, flipped=False, highlight=()):

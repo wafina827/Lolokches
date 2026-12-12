@@ -20,7 +20,8 @@ from chess_overlay.engine import Engine, cp_text
 from chess_overlay.overlay import CalibrationOverlay, OverlayWindow
 from chess_overlay.panel import CoachPanel
 from chess_overlay.recognizer import Geometry, Recognizer, grab_screen
-from chess_overlay.tracker import board_from_observed, square_diff
+from chess_overlay.tracker import (OBS_UNKNOWN, board_from_observed, orientation_score,
+                                   square_diff)
 from chess_overlay.worker import CoachWorker, snapshot_board
 
 BASE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False)
@@ -174,6 +175,9 @@ class CoachApp(QObject):
                 "inside the box, and calibrate again.")
             self.panel.set_status("Calibration failed — board must show the starting position.", "warn")
             return
+        # The start position is symmetric under 180° rotation + colour swap, so
+        # the dialog's answer cannot be checked above; this can still catch it.
+        self._read_board(rec, chess.WHITE, image)
         try:
             rec.save(CALIB_PATH)
         except Exception as exc:
@@ -225,7 +229,7 @@ class CoachApp(QObject):
             "A position was found on screen. Whose turn is it?", ["White", "Black"], 0, False)
         if not ok:
             return chess.Board()
-        return board if item == "White" else self._snapshot(rec, chess.BLACK)
+        return board if item == "White" else self._snapshot(rec, chess.BLACK, reference=board)
 
     def sync_from_screen(self):
         if self.recognizer is None or self.calibrating:
@@ -236,27 +240,58 @@ class CoachApp(QObject):
         if not ok:
             return
         try:
-            board = self._snapshot(self.recognizer, chess.WHITE if item == "White" else chess.BLACK)
+            reference = self.worker.board if self.worker is not None else None
+            board = self._snapshot(self.recognizer,
+                                   chess.WHITE if item == "White" else chess.BLACK,
+                                   reference=reference)
         except Exception as exc:
             self.panel.set_status(f"Sync failed: {exc}", "warn")
             return
         self._restart_worker(board)
         self.panel.set_status(f"Synced: {board.fen()}", "ok")
 
-    def _snapshot(self, rec: Recognizer, turn: bool):
+    def _snapshot(self, rec: Recognizer, turn: bool, reference=None):
         self.overlay.setVisible(False)
         panel_was_visible = self.panel.isVisible()
         self.panel.setVisible(False)
         QApplication.processEvents()
         time.sleep(0.18)
         try:
-            o = rec.classify()
+            image = rec.capture()
         finally:
             self.panel.setVisible(panel_was_visible)
             self.overlay.setVisible(self.panel.overlay_chk.isChecked())
-        board = board_from_observed(o, turn)
+        board = self._read_board(rec, turn, image, reference)
         if not board.is_valid():
             raise ValueError("recognised position is not a legal chess position")
+        return board
+
+    def _read_board(self, rec: Recognizer, turn: bool, image, reference=None):
+        """Classify one frame in every plausible orientation and keep the best.
+
+        Three readings are possible: as calibrated, the board flipped on the
+        site, or the board flipped *and* the calibration answer was wrong
+        (templates colour-swapped). The start position is symmetric, so the
+        last one is only distinguishable later in a game.
+        """
+        options = []
+        for flipped in (rec.flipped, not rec.flipped):
+            observed = rec.classify_image(image, flipped=flipped)
+            board = board_from_observed(observed, turn)
+            score = orientation_score(board, observed, flipped)
+            if reference is not None:
+                score -= 4 * square_diff(reference, observed)
+            options.append((score, board, flipped))
+        score, board, flipped = max(options, key=lambda o: o[0])
+        if score > options[0][0]:          # ties keep the current calibration
+            rec.flipped = flipped
+            self.overlay.set_board(rec.display_geometry(), rec.flipped)
+            side = "Black" if rec.flipped else "White"
+            self.panel.set_status(f"Board orientation: {side} at the bottom.", "info")
+            try:
+                rec.save(CALIB_PATH)
+            except Exception:
+                pass
         return board
 
     # ---- capture exclusion ---------------------------------------------
@@ -303,6 +338,8 @@ class CoachApp(QObject):
                                     think_time=self.panel.think.value())
         self.worker.status.connect(self.panel.set_status)
         self.worker.board_changed.connect(self._on_board)
+        self.worker.orientation_changed.connect(self._on_orientation)
+        self.worker.calibration_changed.connect(self._save_calibration)
         self.worker.analysis_ready.connect(self._on_analysis)
         self.worker.verdict_ready.connect(self._on_verdict)
         self.worker.error.connect(lambda m: self.panel.set_status(m, "error"))
@@ -357,6 +394,18 @@ class CoachApp(QObject):
     # ---- worker signal handlers -----------------------------------------
     def _on_board(self, fen: str, is_my_turn: bool):
         self.panel.set_board(chess.Board(fen))
+
+    def _on_orientation(self, flipped: bool):
+        if self.recognizer is not None:
+            self.overlay.set_board(self.recognizer.display_geometry(), flipped)
+
+    def _save_calibration(self):
+        if self.recognizer is None:
+            return
+        try:
+            self.recognizer.save(CALIB_PATH)
+        except Exception as exc:
+            self.panel.set_status(f"Could not save the corrected calibration: {exc}", "warn")
 
     def _on_analysis(self, payload: dict):
         self.overlay.set_arrows(payload.get("arrows") or [])

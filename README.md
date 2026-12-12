@@ -31,6 +31,13 @@ or `python main.py`.
 If the board already shows a game in progress, use **Sync from screen** and pick
 whose turn it is.
 
+**Playing Black?** You do not need to do anything special: calibrate with the
+board as it is (black at the bottom if the site flips it), answer **Black** to
+the orientation question, and the coach reads it correctly. If the site flips
+the board *during* a game (or you switch sides), the flip is detected
+automatically. If a site keeps White at the bottom even when you play Black,
+set **Side = I play Black** in the panel.
+
 ## Building the .exe
 
 ```bat
@@ -102,7 +109,7 @@ Ratings are a heuristic, not chess.com's proprietary algorithm:
 ## Development
 
 ```
-python -m pytest tests -q     # 38 headless tests: ratings, tracking, recognition, GUI, worker thread
+python -m pytest tests -q     # 41 headless tests: ratings, tracking, recognition, GUI, worker thread
 python main.py --demo         # print Stockfish's top lines, no GUI
 ```
 

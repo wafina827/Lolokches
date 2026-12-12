@@ -24,6 +24,8 @@ class CoachWorker(QThread):
     board_changed = Signal(str, bool)     # fen, is_my_turn
     analysis_ready = Signal(dict)
     verdict_ready = Signal(dict)
+    orientation_changed = Signal(bool)    # board is now read with this flip
+    calibration_changed = Signal()        # templates/orientation changed: save them
     error = Signal(str)
 
     def __init__(self, engine_path: str, recognizer: Recognizer, parent=None):
@@ -150,9 +152,38 @@ class CoachWorker(QThread):
             return
         if observed == self._last_observed:
             return
-        self._last_observed = observed
         result = infer(self.board, observed, max_diff=int(self._cfg("tolerance")),
                        max_plies=2)
+        if not result:
+            # The site flips the board when you switch sides. If the current
+            # orientation explains nothing, try the opposite one.
+            try:
+                alt = self.recognizer.classify_image(
+                    image, flipped=not self.recognizer.flipped)
+            except Exception:
+                alt = None
+            if alt is not None and alt != observed:
+                alt_result = infer(self.board, alt, max_diff=int(self._cfg("tolerance")),
+                                   max_plies=2)
+                # "unchanged" counts: the board flipped while the position stayed
+                # the same, so the correct orientation simply matches our board.
+                if alt_result or alt_result.reason == "unchanged":
+                    self.recognizer.flipped = not self.recognizer.flipped
+                    observed, result = alt, alt_result
+                    side = "Black" if self.recognizer.flipped else "White"
+                    self.orientation_changed.emit(self.recognizer.flipped)
+                    self.calibration_changed.emit()
+                    self.status.emit(f"Board flipped on screen — now reading with {side} at the bottom.",
+                                     "info")
+            if not result:
+                self._misses += 1
+                if self._misses in (3, 10):
+                    self.status.emit(
+                        "Board changed but no legal move explains it — press "
+                        "“Sync from screen”, or recalibrate (try the other colour "
+                        "at the bottom).", "warn")
+            return
+        self._last_observed = observed
         if not result:
             if result.reason.startswith(("ambiguous", "no legal")):
                 self._misses += 1

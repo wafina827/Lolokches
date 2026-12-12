@@ -44,8 +44,8 @@ def arrow_path(geom: Geometry, flipped: bool, from_sq: int, to_sq: int,
     just before the destination piece. Pulled out as a pure function so the
     geometry is unit-tested without a display.
     """
-    fx, fy = geom.center(*divmod_sq(from_sq))
-    tx, ty = geom.center(*divmod_sq(to_sq))
+    fx, fy = geom.center(*divmod_sq(from_sq), flipped=flipped)
+    tx, ty = geom.center(*divmod_sq(to_sq), flipped=flipped)
     start, end = QPointF(fx, fy), QPointF(tx, ty)
     df = abs(chess.square_file(from_sq) - chess.square_file(to_sq))
     dr = abs(chess.square_rank(from_sq) - chess.square_rank(to_sq))

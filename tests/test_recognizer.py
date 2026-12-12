@@ -67,6 +67,20 @@ def test_flipped_board_is_recognised():
     assert_board_recognised(observed, board)
 
 
+def test_classification_can_override_orientation():
+    """Used to detect a board that flipped after calibration."""
+    rec = make_recognizer(flipped=False)
+    observed = rec.classify_image(render(chess.Board()), flipped=True)
+    # Reading the start position upside down yields the rotated start position.
+    start = chess.Board()
+    for sq in chess.SQUARES:
+        want = start.piece_at(chess.square(7 - chess.square_file(sq),
+                                          7 - chess.square_rank(sq)))
+        assert observed[sq] == want, chess.square_name(sq)
+    assert rec.flipped is False          # the override must not stick
+
+
+
 def test_full_pipeline_screen_to_move_inference():
     rec = make_recognizer()
     board = chess.Board()

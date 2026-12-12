@@ -85,7 +85,7 @@ manual: calibrate on lichess/chess.com start position and play moves.
 - Never: inject into/modify chess sites, automate moves on the site.
 
 ## Success Criteria
-- [x] `python -m pytest tests -q` passes (38 tests).
+- [x] `python -m pytest tests -q` passes (41 tests).
 - [x] `--demo` prints top-4 analysis of start position from bundled Stockfish.
 - [x] GUI launches; calibrate → recognition matches a real board's start FEN.
 - [x] After a detected move on my turn, a labelled arrow appears within ~1s.

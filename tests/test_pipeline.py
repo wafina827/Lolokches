@@ -78,6 +78,25 @@ def test_arrow_geometry_is_inside_the_board_and_knights_elbow():
                 assert len(points) == 2
 
 
+def test_arrow_geometry_respects_a_flipped_board():
+    """Regression: arrows used to be drawn mirrored when Black was at bottom."""
+    geom = Geometry(100, 100, 640, 640)
+    for frm, to in ((chess.E7, chess.E5), (chess.B8, chess.C6),
+                    (chess.D7, chess.D5), (chess.G8, chess.F6)):
+        upright = arrow_path(geom, False, frm, to)
+        flipped = arrow_path(geom, True, frm, to)
+        fx, fy = geom.center(chess.square_file(frm), chess.square_rank(frm),
+                             flipped=True)
+        ux, uy = geom.center(chess.square_file(frm), chess.square_rank(frm),
+                             flipped=False)
+        assert abs(flipped[0].x() - fx) < geom.square_w
+        assert abs(flipped[0].y() - fy) < geom.square_h
+        assert abs(upright[0].x() - ux) < geom.square_w
+        assert abs(upright[0].y() - uy) < geom.square_h
+        assert (flipped[0].x() - fx) ** 2 + (flipped[0].y() - fy) ** 2 < \
+               (upright[0].x() - fx) ** 2 + (upright[0].y() - fy) ** 2
+
+
 def test_worker_judges_and_tracks_without_display():
     """The worker's logic must hold up outside the GUI thread."""
     rec = make_recognizer()
