@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+calibration/
+engine/stockfish.zip
+engine/unpacked/
+engine/stockfish.exe
+build/
+dist/
+*.spec
+assets/coach.png

@@ -1,0 +1,119 @@
+# Chess Screen Coach
+
+Real-time chess analysis drawn **on top of any chess site or app**. It only
+looks at the screen — no browser extension, no account, no API. Calibrate once,
+then arrows show the engine's best move and every move you play is graded
+(**Brilliant / Great / Best / Good / Inaccuracy / Mistake / Blunder**).
+
+Works with chess.com, lichess, desktop apps, puzzles, analysis boards — anything
+that puts a board on screen.
+
+## Quick start
+
+**No Python needed:** double-click `dist\ChessScreenCoach.exe` — one self-contained
+file with Stockfish inside.
+
+Or from source:
+
+```bat
+run.bat
+```
+
+or `python main.py`.
+
+1. A dim overlay appears: **drag a box tightly around the chess board while it
+   shows the starting position**, then pick which colour is at the bottom.
+2. Templates for every piece are learned from *your* board theme and saved in
+   `calibration/`. The panel shows the recognised position — check it once.
+3. Play. On your turn a coloured arrow points at the best move; when you move,
+   a badge grades it.
+
+If the board already shows a game in progress, use **Sync from screen** and pick
+whose turn it is.
+
+## Building the .exe
+
+```bat
+build.bat
+```
+
+That produces `dist\ChessScreenCoach.exe` (~180 MB; Stockfish and Qt included).
+Requires `pip install pyinstaller pillow` (already available here).
+
+- First launch takes a few seconds while the one-file bundle unpacks.
+- The exe is unsigned, so Windows SmartScreen may ask: **More info → Run anyway**.
+- Calibration lives in a `calibration` folder **next to the exe**; moving the exe
+  starts from scratch.
+- `build.bat -Onedir` builds a folder instead (faster startup); `build.ps1` can be
+  run directly too.
+- The control panel automatically moves itself off the board after calibration so
+  it never appears in the area being read.
+
+## What you see
+
+| Where | What |
+|---|---|
+| Arrow on board | Engine's top move for the side to move (green best, blue `!` great, cyan `!!` brilliant) |
+| Arrow tag | `!!` / `!` / `Best` on the destination square |
+| Badge under board | Grade of the move just played, e.g. `??? Bad Blunder · -3.20 · loses ~3.2 pawns` |
+| Panel table | Top 4 engine lines with eval (White's view) and rating |
+| Panel mini-board | What the tool currently thinks is on the board — the fastest way to spot a misread |
+| Hotkeys | `Ctrl+Alt+O` arrows on/off · `Ctrl+Alt+B` panel on/off · `Ctrl+Alt+P` pause |
+
+Panel options: **Side** (Auto = you at the bottom / force White / Black / Both
+sides), **Arrows** (best only or best + top 3), **Think time** (0.1–5 s per
+move). Higher think time = stronger arrows, slower updates.
+
+## How the move ratings work
+
+Ratings are a heuristic, not chess.com's proprietary algorithm:
+
+- **Brilliant `!!`** — best move, a real material sacrifice, still holding the
+  evaluation, and not already winning by 3+ pawns.
+- **Great `!`** — best move and at least 0.5 pawns better than the second-best
+  move (the only move that keeps the position).
+- **Best / Excellent / Good** — 0 / ≤0.10 / ≤0.50 pawns worse than best.
+- **Inaccuracy `?` / Mistake `??` / Blunder `??? Bad`** — more than 0.50 / 1.00 /
+  3.00 pawns worse than best.
+
+## Requirements
+
+- Windows 10/11, Python 3.10+ with `PySide6`, `opencv-python`, `numpy`, `mss`,
+  `python-chess` (already installed on this machine).
+- Stockfish `engine/stockfish.exe` (bundled). Re-download with
+  `powershell -ExecutionPolicy Bypass -File download_engine.ps1`.
+- The whole board visible, not covered by other windows, and no board-flip
+  animation while the tool reads it.
+
+## Tips
+
+- Calibrate with the board zoomed to a comfortable size (≥ 480 px wide) and the
+  starting position. The box must contain only the board, not coordinates or ads.
+- If ratings stop updating: press **Sync from screen**. If pieces look wrong,
+  recalibrate (piece theme/size changed, or the board moved).
+- The overlay is hidden from screenshots/recordings (`WDA_EXCLUDEFROMCAPTURE`),
+  so it won't show up in captures — and more importantly, it can't pollute the
+  tool's own screen reading. On older Windows builds it briefly blinks instead.
+- Puzzles and analysis boards work too — set **Side = Both sides**.
+- A position is read from one frame, so move counters (50-move rule) and
+  threefold-repetition history aren't known. Castling rights are inferred from
+  king/rook placement. None of this changes the engine's best-move advice.
+
+## Development
+
+```
+python -m pytest tests -q     # 38 headless tests: ratings, tracking, recognition, GUI, worker thread
+python main.py --demo         # print Stockfish's top lines, no GUI
+```
+
+Layout: `chess_overlay/engine.py` (Stockfish + ratings), `tracker.py`
+(pixels → legal moves), `recognizer.py` (templates + classification),
+`worker.py` (background pipeline), `overlay.py` (arrows, calibration),
+`panel.py` (UI), `main.py` (wiring, settings, hotkeys). Packaging lives in
+`build.ps1` / `build.bat` with the icon generator in `assets/`. See `SPEC.md`.
+
+## Fair play
+
+This is a study/training and post-game review tool. Using engine assistance in
+rated online games breaks those sites' rules and can get your account banned.
+Use it for unrated games, puzzles, analysis boards, or reviewing your own play.
