@@ -11,7 +11,7 @@ from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QApplication
 
 from chess_overlay.overlay import Arrow, OverlayWindow
-from chess_overlay.panel import CoachPanel, _board_html
+from chess_overlay.panel import CoachPanel, EvalBar, _board_html
 from chess_overlay.recognizer import Geometry
 
 
@@ -107,6 +107,78 @@ def test_board_html_has_64_cells(app):
     html = _board_html(chess.Board())
     assert html.count("<td") == 64
     assert html.count("<tr>") == 8
+
+
+def test_board_html_can_mirror_for_the_black_side(app):
+    board = chess.Board(None)
+    board.set_piece_at(chess.A1, chess.Piece(chess.ROOK, chess.WHITE))
+    upright = _board_html(board)
+    mirrored = _board_html(board, flipped=True)
+    assert upright.count("<td") == mirrored.count("<td") == 64
+    # a1 is bottom-left upright, but bottom-right when the board is flipped.
+    assert upright.index("♖") > mirrored.index("♖")
+
+
+def test_panel_board_toggle_hides_and_shows_the_board(app):
+    panel = CoachPanel()
+    assert panel.board_btn.isChecked()
+    assert panel.rail_board.isChecked()
+    assert panel.overlay_chk.isChecked()
+    assert panel.board_card.isVisibleTo(panel)
+
+    panel.board_btn.setChecked(False)
+    assert not panel.board_card.isVisibleTo(panel)
+    assert not panel.rail_board.isChecked()
+
+    # The rail button and the header button are one toggle, not two states.
+    panel.rail_board.setChecked(True)
+    assert panel.board_btn.isChecked()
+    assert panel.board_card.isVisibleTo(panel)
+
+
+def test_panel_remembers_which_side_is_at_the_bottom(app):
+    panel = CoachPanel()
+    panel.set_board(chess.Board(), flipped=True)
+    assert panel._board_flipped is True
+    panel.set_board(chess.Board())
+    assert panel._board_flipped is False
+
+
+def test_eval_bar_shows_white_advantage(app):
+    assert EvalBar.fraction(0) == 0.5
+    assert EvalBar.fraction(9000) == 1.0
+    assert EvalBar.fraction(-9000) == 0.0
+    assert EvalBar.fraction(200) > 0.5
+    assert EvalBar.fraction(-200) < 0.5
+
+    bar = EvalBar()
+    bar.resize(200, 6)
+    bar.set_cp(400)
+    img = _render(bar)
+    filled = img.pixelColor(120, 3)
+    track = img.pixelColor(195, 3)
+    assert filled.red() > 80 and filled.blue() > 120    # purple fill
+    assert track.red() < 60                             # dark unfilled track
+
+
+def test_panel_surfaces_best_line_and_capture_state(app):
+    panel = CoachPanel()
+    panel.set_analysis({"candidates": [
+        {"san": "e4", "uci": "e2e4", "cp": 35, "cp_text": "+0.35",
+         "white_cp_text": "+0.35", "label": "Great", "tag": "!",
+         "color": "#2f9bff", "pv": "e4 e5"}]})
+    assert panel.best_move.text() == "e4"
+    assert panel.best_eval.text() == "+0.35"
+    assert not panel.verdict_card.isVisibleTo(panel)
+    panel.set_verdict({"san": "g4", "label": "Blunder", "tag": "??? Bad",
+                       "color": "#eb5757", "loss": 320, "why": "loses",
+                       "detail": "-3.20", "cp_text": "-9.00"})
+    assert panel.verdict_card.isVisibleTo(panel)
+
+    panel.set_capture_exclusion(False)
+    assert "capture" in panel.capture_pill.text().lower()
+    panel.set_capture_exclusion(True)
+    assert panel.capture_pill.text() == "Capture-safe"
 
 
 def _pump_until(app, condition, timeout=10.0):

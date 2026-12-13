@@ -16,13 +16,14 @@ import numpy as np
 from PySide6.QtCore import QObject, QPoint, QRect, QTimer, Qt
 from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
+from chess_overlay.capture import CaptureError, capture_settled, is_blank
 from chess_overlay.engine import Engine, cp_text
 from chess_overlay.overlay import CalibrationOverlay, OverlayWindow
 from chess_overlay.panel import CoachPanel
+from chess_overlay.reader import consensus, read_frame
 from chess_overlay.recognizer import Geometry, Recognizer, grab_screen
-from chess_overlay.tracker import (OBS_UNKNOWN, board_from_observed, orientation_score,
-                                   square_diff)
-from chess_overlay.worker import CoachWorker, snapshot_board
+from chess_overlay.tracker import square_diff
+from chess_overlay.worker import CoachWorker
 
 BASE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False)
                                            else __file__))
@@ -77,6 +78,10 @@ class CoachApp(QObject):
         self.paused = False
         self.calibrating = False
         self._held_hotkeys: set = set()
+        self._last_note = ""
+        self._last_note_at = 0.0
+        self._last_failure_at = 0.0
+        self._pending_status: tuple | None = None
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._poll)
@@ -152,7 +157,12 @@ class CoachApp(QObject):
         phys = QRect(int(round(rect.x() * dpr)), int(round(rect.y() * dpr)),
                      int(round(rect.width() * dpr)), int(round(rect.height() * dpr)))
         try:
-            image = grab_screen(phys.x(), phys.y(), phys.width(), phys.height())
+            # Use a settled frame: a cursor, hover highlight or the board's own
+            # animation would otherwise be baked into the learned templates.
+            frames = capture_settled(
+                lambda: grab_screen(phys.x(), phys.y(), phys.width(), phys.height()),
+                want=3, minimum=2, timeout=1.5)
+            image = frames[-1]
         except Exception as exc:
             self.panel.set_status(f"Screen capture failed: {exc}", "error")
             self._calibration_cancelled()
@@ -175,9 +185,6 @@ class CoachApp(QObject):
                 "inside the box, and calibrate again.")
             self.panel.set_status("Calibration failed — board must show the starting position.", "warn")
             return
-        # The start position is symmetric under 180° rotation + colour swap, so
-        # the dialog's answer cannot be checked above; this can still catch it.
-        self._read_board(rec, chess.WHITE, image)
         try:
             rec.save(CALIB_PATH)
         except Exception as exc:
@@ -189,12 +196,18 @@ class CoachApp(QObject):
 
     def _activate(self, rec: Recognizer, board):
         self.recognizer = rec
+        self._refresh_scale(rec)
         self.overlay.set_board(rec.display_geometry(), rec.flipped)
         self._park_panel(rec.display_geometry())
         self._setup_capture_exclusion()
         if board is None:
             board = self._auto_board(rec)
+        self.panel.set_board(board, rec.flipped)
         self._restart_worker(board)
+        if self._pending_status is not None:
+            message, kind = self._pending_status
+            self._pending_status = None
+            self.panel.set_status(message, kind)
 
     def _park_panel(self, board_geom):
         """Keep the control panel off the board: it would be captured with it."""
@@ -218,73 +231,107 @@ class CoachApp(QObject):
 
     def _auto_board(self, rec: Recognizer):
         """Startup with saved calibration: figure out whether a game is underway."""
-        try:
-            board = self._snapshot(rec, chess.WHITE)
-        except Exception:
-            return chess.Board()
-        if board.fen() == chess.Board().fen():
-            return board
-        item, ok = QInputDialog.getItem(
-            self.panel, "Game in progress",
-            "A position was found on screen. Whose turn is it?", ["White", "Black"], 0, False)
-        if not ok:
-            return chess.Board()
-        return board if item == "White" else self._snapshot(rec, chess.BLACK, reference=board)
+        self._pending_status = None
+        start = chess.Board()
+        error = None
+        for turn in (chess.WHITE, chess.BLACK):
+            try:
+                board = self._snapshot(rec, turn)
+            except Exception as exc:
+                error = error or exc
+                continue
+            if board.fen() == start.fen():
+                return board
+            if turn == chess.BLACK:
+                # Only "Black to move" produced a legal position, so the turn is
+                # known — no need to ask.
+                self._pending_status = ("Detected Black to move from the screen.", "ok")
+                return board
+            item, ok = QInputDialog.getItem(
+                self.panel, "Game in progress",
+                "A position was found on screen. Whose turn is it?",
+                ["White", "Black"], 0, False)
+            if not ok:
+                return start
+            if item == "White":
+                return board
+            try:
+                return self._snapshot(rec, chess.BLACK, reference=board)
+            except Exception as exc:
+                self._pending_status = (
+                    f"Turn set to Black, but the board could not be re-read ({exc}) "
+                    "— press Sync from screen.", "warn")
+                alt = board.copy(stack=False)
+                alt.turn = chess.BLACK
+                return alt
+        self._pending_status = (f"Couldn't read the board on screen: {error}", "warn")
+        return start
 
     def sync_from_screen(self):
-        if self.recognizer is None or self.calibrating:
+        if self.calibrating:
             return
+        if self.recognizer is None:
+            self.panel.set_status(
+                "Calibrate first — there is no board to sync from yet.", "warn")
+            return
+        tracked = self.worker.board.turn if self.worker is not None else chess.WHITE
         item, ok = QInputDialog.getItem(
             self.panel, "Sync from screen",
-            "Whose turn is it right now?", ["White", "Black"], 0, False)
+            "Whose turn is it right now?", ["White", "Black"],
+            0 if tracked == chess.WHITE else 1, False)
         if not ok:
             return
+        self.panel.set_status("Reading the board from the screen…", "info")
+        QApplication.processEvents()
+        # Stop polling so its own capture can't interleave with the settle loop.
+        was_watching = self.timer.isActive()
+        self.timer.stop()
         try:
-            reference = self.worker.board if self.worker is not None else None
+            reference = self.worker.board.copy() if self.worker is not None else None
             board = self._snapshot(self.recognizer,
                                    chess.WHITE if item == "White" else chess.BLACK,
                                    reference=reference)
+        except CaptureError as exc:
+            self.panel.set_status(str(exc), "warn")
+            return
         except Exception as exc:
             self.panel.set_status(f"Sync failed: {exc}", "warn")
             return
+        finally:
+            if was_watching:
+                self.timer.start(POLL_MS)
         self._restart_worker(board)
+        self.panel.set_board(board, self.recognizer.flipped)
         self.panel.set_status(f"Synced: {board.fen()}", "ok")
 
     def _snapshot(self, rec: Recognizer, turn: bool, reference=None):
-        self.overlay.setVisible(False)
+        """Read a settled board from the screen (multi-frame, orientation-safe)."""
+        reference = reference.copy() if reference is not None else None
+        self._refresh_scale(rec)
+
+        hide_overlay = self.needs_hide and self.overlay.isVisible()
         panel_was_visible = self.panel.isVisible()
-        self.panel.setVisible(False)
-        QApplication.processEvents()
-        time.sleep(0.18)
+        hide_panel = panel_was_visible and self._panel_covers_board(rec)
+        if hide_overlay:
+            self.overlay.setVisible(False)
+        if hide_panel:
+            self.panel.setVisible(False)
+        if hide_overlay or hide_panel:
+            QApplication.processEvents()
+            time.sleep(0.05)                     # let the compositor update
         try:
-            image = rec.capture()
+            frames = capture_settled(rec.capture)
+            readings = [read_frame(rec, frame, turn, reference) for frame in frames]
+            best = consensus(readings, rec.flipped,
+                             min_votes=max(2, (len(frames) + 1) // 2))
         finally:
-            self.panel.setVisible(panel_was_visible)
-            self.overlay.setVisible(self.panel.overlay_chk.isChecked())
-        board = self._read_board(rec, turn, image, reference)
-        if not board.is_valid():
-            raise ValueError("recognised position is not a legal chess position")
-        return board
+            if hide_overlay:
+                self.overlay.setVisible(self.panel.overlay_chk.isChecked())
+            if hide_panel and panel_was_visible:
+                self.panel.setVisible(True)
 
-    def _read_board(self, rec: Recognizer, turn: bool, image, reference=None):
-        """Classify one frame in every plausible orientation and keep the best.
-
-        Three readings are possible: as calibrated, the board flipped on the
-        site, or the board flipped *and* the calibration answer was wrong
-        (templates colour-swapped). The start position is symmetric, so the
-        last one is only distinguishable later in a game.
-        """
-        options = []
-        for flipped in (rec.flipped, not rec.flipped):
-            observed = rec.classify_image(image, flipped=flipped)
-            board = board_from_observed(observed, turn)
-            score = orientation_score(board, observed, flipped)
-            if reference is not None:
-                score -= 4 * square_diff(reference, observed)
-            options.append((score, board, flipped))
-        score, board, flipped = max(options, key=lambda o: o[0])
-        if score > options[0][0]:          # ties keep the current calibration
-            rec.flipped = flipped
+        if best.flipped != rec.flipped:
+            rec.flipped = best.flipped
             self.overlay.set_board(rec.display_geometry(), rec.flipped)
             side = "Black" if rec.flipped else "White"
             self.panel.set_status(f"Board orientation: {side} at the bottom.", "info")
@@ -292,7 +339,7 @@ class CoachApp(QObject):
                 rec.save(CALIB_PATH)
             except Exception:
                 pass
-        return board
+        return best.board
 
     # ---- capture exclusion ---------------------------------------------
     def _setup_capture_exclusion(self):
@@ -376,24 +423,89 @@ class CoachApp(QObject):
     def _poll(self):
         if self.paused or self.worker is None or self.recognizer is None:
             return
-        g = self.recognizer.geometry
-        try:
-            if self.needs_hide and self.overlay.isVisible():
-                self.overlay.setVisible(False)
-                QApplication.processEvents()
-                time.sleep(0.035)
-                image = grab_screen(g.x, g.y, g.w, g.h)
-                self.overlay.setVisible(True)
-            else:
-                image = grab_screen(g.x, g.y, g.w, g.h)
-        except Exception as exc:
-            self.panel.set_status(f"Capture failed: {exc}", "error")
+        if self._panel_covers_board(self.recognizer):
+            self._note(
+                "The panel covers the board — move it off the board (Ctrl+Alt+B "
+                "hides it) so the position can be read.")
             return
+        try:
+            self._refresh_scale(self.recognizer)
+            image = self._grab_board(self.recognizer)
+            if is_blank(image):
+                self._note(
+                    "The captured screen is black — the board may be covered, or "
+                    "the screen is locked or asleep.")
+                return
+        except CaptureError as exc:
+            self._note(str(exc))
+            return
+        except Exception as exc:
+            self._note(f"Capture failed: {exc}", "error")
+            return
+        self._recover()
         self.worker.feed(image)
+
+    def _grab_board(self, rec: Recognizer):
+        """Capture the board, hiding the overlay when Windows can't exclude it."""
+        if self.needs_hide and self.overlay.isVisible():
+            self.overlay.setVisible(False)
+            QApplication.processEvents()
+            time.sleep(0.035)
+            try:
+                return rec.capture()
+            finally:
+                self.overlay.setVisible(True)
+        return rec.capture()
+
+    def _panel_covers_board(self, rec: Recognizer) -> bool:
+        g = rec.display_geometry()
+        f = self.panel.geometry()          # client area: what actually paints
+        return not (f.right() < g.x or f.left() > g.x + g.w - 1
+                    or f.bottom() < g.y or f.top() > g.y + g.h - 1)
+
+    def _refresh_scale(self, rec: Recognizer):
+        """Keep the capture rectangle right if Windows display scaling changes."""
+        g = rec.display_geometry()
+        screen = QApplication.screenAt(QPoint(g.x + g.w // 2, g.y + g.h // 2))
+        if screen is None:
+            return
+        dpr = float(screen.devicePixelRatio())
+        if not dpr or abs(dpr - rec.dpr) < 0.01:
+            return
+        rec.geometry = rec.rescaled(dpr)
+        rec.dpr = dpr
+        self.overlay.set_board(rec.display_geometry(), rec.flipped)
+        try:
+            rec.save(CALIB_PATH)
+        except Exception:
+            pass
+        self._note(
+            f"Display scaling changed ({dpr:g}×) — the capture area was adjusted.",
+            "info")
+
+    def _note(self, message: str, kind: str = "warn"):
+        """Show a problem once instead of re-printing it every poll."""
+        now = time.time()
+        if kind != "info":
+            self._last_failure_at = now
+        if message == self._last_note and now - self._last_note_at < 6.0:
+            return
+        self._last_note, self._last_note_at = message, now
+        self.panel.set_status(message, kind)
+
+    def _recover(self):
+        """Clear a capture warning once reading works again."""
+        if not self._last_note:
+            return
+        quiet = time.time() - self._last_failure_at
+        self._last_note = ""
+        if quiet >= 1.5:
+            self.panel.set_status("Board readable again — watching…", "ok")
 
     # ---- worker signal handlers -----------------------------------------
     def _on_board(self, fen: str, is_my_turn: bool):
-        self.panel.set_board(chess.Board(fen))
+        flipped = self.recognizer.flipped if self.recognizer is not None else False
+        self.panel.set_board(chess.Board(fen), flipped)
 
     def _on_orientation(self, flipped: bool):
         if self.recognizer is not None:

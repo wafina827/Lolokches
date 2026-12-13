@@ -42,25 +42,34 @@ python main.py --demo    # analyse the start position with no screen capture
 main.py                  entry: panel, calibration flow, main loop wiring
 chess_overlay/
   engine.py              Stockfish wrapper: MultiPV analysis, move classification
-  recognizer.py          screen capture, template learning, square classification
+  recognizer.py          template learning, square classification, capture rectangle
+  capture.py             region validation, blank detection, frame settling
+  reader.py              multi-frame consensus + orientation choice for Sync/startup
   tracker.py             diff recognised board vs legal moves -> game state
   overlay.py             transparent click-through arrow window (+ calibration drag)
-  panel.py               small control panel: status, FEN, top moves, verdict, settings
-tests/                   engine classification, tracker inference, synthetic recognition
+  panel.py               dashboard panel: status, mini-board (toggleable), top moves, verdict, settings
+tests/                   engine classification, tracker inference, capture settling, synthetic recognition
 engine/stockfish.exe     bundled Stockfish
 ```
 
 ## How it works (pipeline)
-1. **Calibrate**: drag box around board, pick orientation/colour. If the start
-   position is shown, every piece template is learned from those exact squares.
-2. **Watch**: poll the board region (~6×/s). When the image is stable for
-   2 frames, classify all 64 squares (background-subtracted template match).
+1. **Calibrate**: drag box around board, pick orientation/colour. The capture is
+   taken from a settled screen (not mid-animation), and every piece template is
+   learned from those exact squares.
+2. **Watch**: poll the board region (~4.5×/s). A shifted/off-screen box, black
+   capture (locked screen, covered board) or unstable frames are reported, never
+   guessed. When the image is stable for 2 frames, classify all 64 squares
+   (background-subtracted template match).
 3. **Track**: find the legal move in the internal `chess.Board` that transforms
    the old board into the recognised one (handles castling, en-passant,
    promotion). This infers side-to-move/move history from pixels alone.
 4. **Analyse**: on my turn, Stockfish MultiPV=4 (`--time` per move, default 0.4s).
 5. **Draw**: overlay arrow(s) scaled from-square → to-square (elbow path for
    knights), coloured/labelled; panel shows verdict for the move just played.
+6. **Sync / startup**: capture a run of settled frames, read each in both
+   orientations, and accept only the position a majority of frames agree on.
+   A single frame with an overlay arrow, a dragging piece or a moving window is
+   outvoted; an unsettled board raises a clear message instead of a wrong FEN.
 
 ### Move-quality heuristics (documented, testable)
 Let `loss = bestScore - playedScore` (cp, mate scores bounded), gap = 2nd-best cp loss.
@@ -85,15 +94,21 @@ manual: calibrate on lichess/chess.com start position and play moves.
 - Never: inject into/modify chess sites, automate moves on the site.
 
 ## Success Criteria
-- [x] `python -m pytest tests -q` passes (41 tests).
+- [x] `python -m pytest tests -q` passes (62 tests).
 - [x] `--demo` prints top-4 analysis of start position from bundled Stockfish.
 - [x] GUI launches; calibrate → recognition matches a real board's start FEN.
 - [x] After a detected move on my turn, a labelled arrow appears within ~1s.
 - [x] Playing a known blunder in a test position flashes a red Blunder verdict.
+- [x] Dark dashboard panel with an icon rail and a **Board** toggle that hides
+  and restores the mini-board (both colours, mirrored for Black).
+- [x] Sync is multi-frame: it rejects a board that is still animating, a frame
+  polluted by the arrow overlay, an off-screen calibration box and a black
+  capture, and it flips the board automatically when the site does.
 
 Verified on a real 1920×1080 desktop: calibration taken from a live screenshot,
 capture-exclusion self-test, move tracking, arrows, Mistake/Best/Blunder verdicts,
-Sync from an in-progress game, and hotkey actions. Remaining manual check: a real
+Sync from an in-progress game (upright, flipped, panel over the board, off-screen
+box), and hotkey actions. 62 headless tests. Remaining manual check: a real
 chess.com/lichess board with its own piece theme.
 
 ## Out of Scope (Deferred)

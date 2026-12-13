@@ -16,6 +16,7 @@ import chess
 import cv2
 import numpy as np
 
+from .capture import grab_screen
 from .tracker import OBS_UNKNOWN
 
 T = 32          # template size in pixels
@@ -58,15 +59,6 @@ class Geometry:
         return cls(int(d["x"]), int(d["y"]), int(d["w"]), int(d["h"]))
 
 
-def grab_screen(x: int, y: int, w: int, h: int) -> np.ndarray:
-    """Grab a screen region as BGR uint8 (mss keeps up with other windows)."""
-    import mss
-    with mss.mss() as sct:
-        shot = sct.grab({"left": int(x), "top": int(y), "width": int(w), "height": int(h)})
-        frame = np.asarray(shot)  # BGRA
-    return cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
-
-
 def _vector(patch_bgr: np.ndarray) -> np.ndarray:
     """Square patch -> zero-mean, unit-scale RGB vector; background/highlights drop out."""
     img = cv2.resize(patch_bgr, (T, T), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
@@ -103,6 +95,17 @@ class Recognizer:
         d = self.dpr or 1.0
         return Geometry(int(round(self.geometry.x / d)), int(round(self.geometry.y / d)),
                         int(round(self.geometry.w / d)), int(round(self.geometry.h / d)))
+
+    def rescaled(self, dpr: float) -> Geometry:
+        """The same logical board rectangle at a different display scale."""
+        old = self.dpr or 1.0
+        factor = float(dpr) / old
+        if abs(factor - 1.0) < 1e-6:
+            return self.geometry
+        return Geometry(int(round(self.geometry.x * factor)),
+                        int(round(self.geometry.y * factor)),
+                        int(round(self.geometry.w * factor)),
+                        int(round(self.geometry.h * factor)))
 
     # ---- learning -------------------------------------------------------
     def learn_from_start(self, image: np.ndarray) -> None:
