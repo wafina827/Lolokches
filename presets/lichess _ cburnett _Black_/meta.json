@@ -1,0 +1,14 @@
+{
+  "name": "lichess \u2013 cburnett (Black)",
+  "site": "lichess",
+  "piece_set": "cburnett",
+  "empty_limit": 0.03,
+  "flipped_hint": true,
+  "board_rect_hint": [
+    0.06,
+    0.06,
+    0.88,
+    0.88
+  ],
+  "notes": ""
+}

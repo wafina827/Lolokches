@@ -28,6 +28,19 @@ LABEL_STYLE = {
 }
 
 
+def verdict_title(label: str, tag: str | None) -> str:
+    """Headline for a verdict/arrow label without saying the same word twice.
+
+    Badge tags like "?!" or "!!" are shown before the word ("?! Inaccuracy"),
+    but tags that already spell the label ("Best", "Excellent") are not repeated.
+    """
+    label = "" if label is None else str(label)
+    tag = "" if tag is None else str(tag).strip()
+    if not tag or tag.lower() == label.strip().lower():
+        return label
+    return f"{tag} {label}"
+
+
 def score_to_cp(pov_score) -> int:
     """PovScore (or already-pov'd Score/Mate) -> bounded centipawns.
 

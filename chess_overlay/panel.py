@@ -17,6 +17,9 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFrame,
                                QPushButton, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
+from .engine import verdict_title
+from .openings import OPENINGS
+
 ACCENT = "#8b5cf6"
 ACCENT_LIGHT = "#b79cff"
 MUTED = "#7c85a0"
@@ -410,7 +413,24 @@ class CoachPanel(QWidget):
             "Hide the arrows from screen capture so the coach does not read them "
             "as board content.")
         grid.addWidget(self.hide_chk, 2, 1, 1, 2)
+
+        self.opening = QComboBox()
+        self.opening.addItem("Engine only")
+        self._opening_items = [("Engine only", None)]
+        for o in OPENINGS:
+            self.opening.addItem(o.name)
+            self._opening_items.append((o.name, o.name_id))
+        self.opening.currentIndexChanged.connect(self._emit_settings)
+
+        opening_lbl = QLabel("Pembukaan / Opening")
+        opening_lbl.setObjectName("muted")
+        grid.addWidget(opening_lbl, 3, 0)
+        grid.addWidget(self.opening, 3, 1, 1, 2)
         card.layout().addLayout(grid)
+
+        self.opening_status = QLabel("Opening: Engine only")
+        self.opening_status.setObjectName("muted")
+        card.layout().addWidget(self.opening_status)
         return card
 
     def _build_actions(self) -> QHBoxLayout:
@@ -514,9 +534,19 @@ class CoachPanel(QWidget):
         if payload.get("note"):
             self.set_status(payload["note"], "info")
 
+        opening = payload.get("opening") or {}
+        name = opening.get("name")
+        in_book = opening.get("in_book", False)
+        if name:
+            self.opening_status.setText(
+                f"Opening: {name} — in book" if in_book else f"Opening: {name}")
+        else:
+            self.opening_status.setText("Opening: Engine only")
+
     def set_verdict(self, verdict: dict):
         self.verdict_card.setVisible(True)
-        text = f"{verdict['tag']}  {verdict['label']}  ·  {verdict['detail']}  ·  {verdict['why']}"
+        text = (f"{verdict_title(verdict['label'], verdict['tag'])}  ·  "
+                f"{verdict['detail']}  ·  {verdict['why']}")
         self.verdict.setText(text)
         color = QColor(verdict["color"])
         fg = "#0b0e18" if color.lightness() > 150 else "#ffffff"
@@ -559,10 +589,13 @@ class CoachPanel(QWidget):
         self.pause_toggled.emit(checked)
 
     def _emit_settings(self, *_):
+        idx = self.opening.currentIndex()
+        opening = self._opening_items[idx][1] if idx < len(self._opening_items) else None
         self.settings_changed.emit({
             "mode": ["auto", "white", "black", "both"][self.mode.currentIndex()],
             "arrows": "best" if self.arrows.currentIndex() == 0 else "top3",
             "think_time": float(self.think.value()),
+            "opening": opening,
         })
 
 

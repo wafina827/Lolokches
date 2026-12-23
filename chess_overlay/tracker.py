@@ -79,8 +79,12 @@ def infer(board: chess.Board, observed: dict, max_diff: int = 0,
     max_diff tolerates mild recognition noise (default: exact match).
     max_plies=2 covers polls where the opponent's reply happened between frames.
     """
-    if not differing_squares(board, observed):
-        return Inference([], 0, "unchanged")
+    start_diff = square_diff(board, observed)
+    if start_diff <= max_diff:
+        # A legal move always changes at least two squares (origin and
+        # destination), so a one-square disagreement within tolerance is a
+        # misread or mid-animation frame, not a new position.
+        return Inference([], start_diff, "unchanged")
 
     for plies in range(1, max_plies + 1):
         found = []

@@ -16,6 +16,7 @@ from PySide6.QtGui import (QColor, QFont, QFontMetrics, QGuiApplication, QPainte
                            QPainterPath, QPen, QPolygonF)
 from PySide6.QtWidgets import QWidget
 
+from .engine import verdict_title
 from .recognizer import Geometry
 
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
@@ -97,7 +98,6 @@ class OverlayWindow(QWidget):
         self.verdict = None          # (label, tag, color, detail)
         self.test_patch: QRect | None = None
         self.excluded_from_capture = False
-        self._origin = self.geometry().topLeft()
 
     # ---- state ----------------------------------------------------------
     def set_board(self, geometry: Geometry, flipped: bool) -> None:
@@ -139,7 +139,10 @@ class OverlayWindow(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.translate(-self._origin.x(), -self._origin.y())
+        # Board geometry is in global logical coordinates; the window may sit
+        # anywhere on the virtual desktop (or be moved by Windows after show).
+        origin = self.geometry().topLeft()
+        painter.translate(-origin.x(), -origin.y())
 
         if self.test_patch is not None:
             painter.fillRect(self.test_patch, QColor(255, 0, 255, 255))
@@ -216,7 +219,7 @@ class OverlayWindow(QWidget):
         if self.geometry_board is None:
             return
         label, tag, color_hex, detail = self.verdict
-        text = f"{tag}  {label}" + (f"   {detail}" if detail else "")
+        text = verdict_title(label, tag) + (f"   {detail}" if detail else "")
         font = QFont("Segoe UI", 13, QFont.Weight.DemiBold)
         painter.setFont(font)
         metrics = QFontMetrics(font)
@@ -247,12 +250,12 @@ class CalibrationOverlay(QWidget):
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint
                             | Qt.WindowType.WindowStaysOnTopHint
                             | Qt.WindowType.Tool)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False)
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.setGeometry(virtual_desktop_rect())
         self.start = None
         self.current = None
-        self.setWindowOpacity(0.94)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -269,11 +272,15 @@ class CalibrationOverlay(QWidget):
         if self.start is None or event.button() != Qt.MouseButton.LeftButton:
             return
         rect = QRect(self.start, event.globalPosition().toPoint()).normalized()
+        if rect.width() < 160 or rect.height() < 160:
+            # Accidental click / tiny drag: stay in calibration so the user
+            # can simply drag again instead of having to restart it.
+            self.start = None
+            self.current = None
+            self.update()
+            return
         self.close()
-        if rect.width() >= 160 and rect.height() >= 160:
-            self.rect_selected.emit(rect)
-        else:
-            self.cancelled.emit()
+        self.rect_selected.emit(rect)
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
@@ -282,15 +289,16 @@ class CalibrationOverlay(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor(10, 12, 16, 165))
-        hint = "Drag a box tightly around the chess board — it must show the STARTING position"
-        painter.setPen(QColor(255, 255, 255, 235))
+        painter.fillRect(self.rect(), QColor(8, 10, 16, 150))
+        hint = "Drag a box around the chess board — it must show the STARTING position"
+        painter.setPen(QColor(255, 255, 255, 245))
         painter.setFont(QFont("Segoe UI", 18, QFont.Weight.DemiBold))
         painter.drawText(self.rect().adjusted(0, 40, 0, 0),
                          Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, hint)
         painter.setFont(QFont("Segoe UI", 11))
         painter.drawText(self.rect().adjusted(0, 84, 0, 0),
                          Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
+                         "A small border or margin is trimmed automatically.  "
                          "Then pick which colour is at the bottom.   Esc = cancel")
         if self.start is not None and self.current is not None:
             rect = QRect(self.start, self.current).normalized()
@@ -299,6 +307,7 @@ class CalibrationOverlay(QWidget):
             painter.fillRect(rect, Qt.GlobalColor.transparent)
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
             painter.setPen(QPen(QColor(0, 220, 255), 3))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(rect)
             painter.setPen(QColor(0, 220, 255))
             painter.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))

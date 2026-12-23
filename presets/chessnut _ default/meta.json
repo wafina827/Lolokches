@@ -1,0 +1,14 @@
+{
+  "name": "chessnut \u2013 default",
+  "site": "chessnut",
+  "piece_set": "chessnut",
+  "empty_limit": 0.03,
+  "flipped_hint": false,
+  "board_rect_hint": [
+    0.06,
+    0.06,
+    0.88,
+    0.88
+  ],
+  "notes": ""
+}

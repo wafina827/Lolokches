@@ -116,3 +116,25 @@ def test_worker_judges_and_tracks_without_display():
         assert verdict["color"].startswith("#")
     finally:
         eng.close()
+
+
+def test_worker_judges_a_black_blunder_from_black_perspective():
+    """Verdicts must work when the user is Black, not just for White moves."""
+    if not os.path.exists(ENGINE):
+        pytest.skip("bundled stockfish missing")
+    board = chess.Board()
+    for san in ("e4", "e5", "Qh5", "Nc6", "Bc4"):
+        board.push_san(san)                    # Black to move
+    worker = CoachWorker(ENGINE, make_recognizer(flipped=True))
+    worker.update_settings(mode="auto", think_time=0.2)
+    eng = Engine(ENGINE)
+    try:
+        worker.engine = eng
+        worker.board = board.copy()
+        assert worker.my_color() == chess.BLACK
+        verdict = worker._judge(board.copy(), chess.Move.from_uci("g8f6"), "Nf6")
+        assert verdict is not None
+        assert verdict["label"] == "Blunder"     # ...Nf6 allows Qxf7#
+        assert verdict["loss"] >= 100
+    finally:
+        eng.close()

@@ -247,3 +247,18 @@ def test_worker_thread_tracks_and_analyses_synthetic_frames(app):
     finally:
         worker.stop()
 
+
+
+def test_verdict_title_does_not_repeat_same_word(app):
+    from chess_overlay.engine import verdict_title
+    assert verdict_title("Best", "Best") == "Best"
+    assert verdict_title("Excellent", "Excellent") == "Excellent"
+    assert verdict_title("Inaccuracy", "?") == "? Inaccuracy"
+    assert verdict_title("Blunder", "??? Bad") == "??? Bad Blunder"
+    panel = CoachPanel()
+    panel.set_verdict({"san": "c5", "label": "Best", "tag": "Best",
+                       "color": "#51d66a", "loss": 0,
+                       "why": "Engine's top choice.", "detail": "best",
+                       "cp_text": "+0.30"})
+    assert panel.verdict.text().startswith("Best  ·")
+    assert "Best  Best" not in panel.verdict.text()

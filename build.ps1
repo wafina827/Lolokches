@@ -28,6 +28,7 @@ $args = @(
   "--name", "ChessScreenCoach",
   "--icon", "assets\coach.ico",
   "--add-binary", "engine\stockfish.exe;engine",
+  "--add-data", "presets;presets",
   "--exclude-module", "tkinter",
   "--exclude-module", "PIL",
   "--exclude-module", "pyautogui",

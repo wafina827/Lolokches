@@ -13,6 +13,8 @@ import cv2
 from PySide6.QtCore import QThread, Signal
 
 from .engine import LABEL_STYLE, Engine, cp_text
+from .openings import OPENINGS
+from .reader import flip_is_better
 from .recognizer import Recognizer
 from .tracker import OBS_UNKNOWN, board_from_observed, infer, observed_from_board
 
@@ -26,6 +28,7 @@ class CoachWorker(QThread):
     verdict_ready = Signal(dict)
     orientation_changed = Signal(bool)    # board is now read with this flip
     calibration_changed = Signal()        # templates/orientation changed: save them
+    resync_needed = Signal()              # board can't be explained: re-read it
     error = Signal(str)
 
     def __init__(self, engine_path: str, recognizer: Recognizer, parent=None):
@@ -38,10 +41,12 @@ class CoachWorker(QThread):
             "arrows": "best",        # best | top3
             "think_time": 0.4,
             "tolerance": 1,
+            "opening": None,         # None = engine only, otherwise an opening name_id
         }
         self.settings_lock = threading.Lock()
 
         self._running = False
+        self._stop_requested = False
         self._wake = threading.Event()
         self._frames = queue.Queue(maxsize=1)
         self._pending_analyse = False
@@ -50,28 +55,36 @@ class CoachWorker(QThread):
         self._prev_gray = None
         self._cache_fen = None
         self._cache_candidates = None
+        self._history: list = []     # UCI moves pushed to self.board since reset
         self._misses = 0
+        self._miss_reading = None
         self.engine = None
 
     # ---- called from the GUI thread ------------------------------------
     def stop(self):
+        # The worker may still be booting Stockfish; remember the request so
+        # `run` cannot flip `_running` back on after we asked it to stop.
+        self._stop_requested = True
         self._running = False
         self._wake.set()
-        self.wait(4000)
+        if self.isRunning():
+            self.wait(5000)
 
     def update_settings(self, **kwargs):
         with self.settings_lock:
             self.settings.update({k: v for k, v in kwargs.items() if v is not None})
-        if "mode" in kwargs or "arrows" in kwargs:
+        if "mode" in kwargs or "arrows" in kwargs or "opening" in kwargs:
             self.request_analysis()
 
     def reset_board(self, board: chess.Board):
         self.board = board.copy()
         self._cache_fen = None
         self._cache_candidates = None
+        self._history = []
         self._last_observed = observed_from_board(board)
         self._stable = 0
         self._misses = 0
+        self._miss_reading = None
         self._prev_gray = None
 
     def feed(self, image):
@@ -110,14 +123,19 @@ class CoachWorker(QThread):
         except Exception as exc:
             self.error.emit(f"Stockfish failed to start: {exc}")
             return
+        if self._stop_requested:
+            if self.engine:
+                self.engine.close()
+            self.engine = None
+            return
         self._running = True
         self.board_changed.emit(self.board.fen(), self.board.turn == self.my_color())
         try:
             self._analyse_current()
-            while self._running:
+            while self._running and not self._stop_requested:
                 self._wake.wait(0.5)
                 self._wake.clear()
-                if not self._running:
+                if not self._running or self._stop_requested:
                     break
                 if self._pending_analyse:
                     self._pending_analyse = False
@@ -128,6 +146,7 @@ class CoachWorker(QThread):
                     continue
                 self._handle_frame(image)
         finally:
+            self._running = False
             if self.engine:
                 self.engine.close()
             self.engine = None
@@ -146,57 +165,98 @@ class CoachWorker(QThread):
         if self._stable < 2:      # wait out piece-move animations
             return
         try:
-            observed = self.recognizer.classify_image(image)
+            cells = self.recognizer.classify_cells(image)
+            observed = self.recognizer.observed_from_cells(
+                cells, self.recognizer.flipped)
         except Exception as exc:
             self.error.emit(f"Recognition failed: {exc}")
             return
         if observed == self._last_observed:
+            self._misses = 0
+            self._miss_reading = None
             return
         result = infer(self.board, observed, max_diff=int(self._cfg("tolerance")),
                        max_plies=2)
+        if result.reason == "unchanged":
+            # Same position (possibly with one noisy square): not a move and
+            # not a reason to re-sync or flip.
+            self._last_observed = observed
+            self._misses = 0
+            self._miss_reading = None
+            return
+        adopted = False
         if not result:
-            # The site flips the board when you switch sides. If the current
-            # orientation explains nothing, try the opposite one.
-            try:
-                alt = self.recognizer.classify_image(
-                    image, flipped=not self.recognizer.flipped)
-            except Exception:
-                alt = None
-            if alt is not None and alt != observed:
-                alt_result = infer(self.board, alt, max_diff=int(self._cfg("tolerance")),
-                                   max_plies=2)
-                # "unchanged" counts: the board flipped while the position stayed
-                # the same, so the correct orientation simply matches our board.
-                if alt_result or alt_result.reason == "unchanged":
-                    self.recognizer.flipped = not self.recognizer.flipped
-                    observed, result = alt, alt_result
-                    side = "Black" if self.recognizer.flipped else "White"
-                    self.orientation_changed.emit(self.recognizer.flipped)
-                    self.calibration_changed.emit()
-                    self.status.emit(f"Board flipped on screen — now reading with {side} at the bottom.",
-                                     "info")
-            if not result:
-                self._misses += 1
-                if self._misses in (3, 10):
-                    self.status.emit(
-                        "Board changed but no legal move explains it — press "
-                        "“Sync from screen”, or recalibrate (try the other colour "
-                        "at the bottom).", "warn")
+            alt_result, alt_observed = self._retry_opposite(cells, observed)
+            if alt_observed is not None:
+                observed, result, adopted = alt_observed, alt_result, True
+        if not result and not adopted:
+            self._note_miss(observed)
             return
         self._last_observed = observed
-        if not result:
-            if result.reason.startswith(("ambiguous", "no legal")):
-                self._misses += 1
-                if self._misses in (3, 10):
-                    self.status.emit(
-                        "Board changed but no legal move explains it — recalibrate "
-                        "or press “Sync from screen”.", "warn")
-            return
         self._misses = 0
-        for move in result.moves:
+        self._miss_reading = None
+        for move in (result.moves if result else []):
             self._apply_detected_move(move)
         self.board_changed.emit(self.board.fen(), self.board.turn == self.my_color())
         self._analyse_current()
+
+    def _retry_opposite(self, cells, observed):
+        """Explain the frame with the board read the other way round.
+
+        Sites flip the board when you take Black. The opposite reading is only
+        adopted when it is clearly the more plausible one (or an exact match
+        after a flip while idle); a single noisy square must not swap the
+        player's side in auto mode.
+        """
+        try:
+            alt = self.recognizer.observed_from_cells(
+                cells, not self.recognizer.flipped)
+        except Exception:
+            return None, None
+        if alt == observed:
+            return None, None
+        alt_result = infer(self.board, alt, max_diff=int(self._cfg("tolerance")),
+                           max_plies=2)
+        if not alt_result and alt_result.reason != "unchanged":
+            return None, None
+        if (alt_result.reason != "unchanged"
+                and not flip_is_better(observed, alt, self.board.turn,
+                                       self.recognizer.flipped)):
+            return None, None
+        self.recognizer.flipped = not self.recognizer.flipped
+        side = "Black" if self.recognizer.flipped else "White"
+        self.orientation_changed.emit(self.recognizer.flipped)
+        self.calibration_changed.emit()
+        if alt_result.reason == "unchanged":
+            self.status.emit(
+                f"Board flipped on screen — now reading with {side} at the bottom.",
+                "info")
+        else:
+            self.status.emit(
+                f"Board orientation corrected — {side} at the bottom, so auto "
+                "side follows it.", "info")
+        return alt_result, alt
+
+    def _note_miss(self, observed):
+        """Unexplained change: ask the app to re-read the board from the screen."""
+        if observed == self._miss_reading:
+            self._misses += 1
+        else:
+            self._miss_reading = observed
+            self._misses = 1
+        if self._misses == 2:
+            self.status.emit(
+                "Board changed but no legal move explains it — re-reading the "
+                "position automatically…", "info")
+        if self._misses == 2 or (self._misses > 2 and (self._misses - 2) % 8 == 0):
+            # Retry periodically if an automatic re-read could not settle the
+            # position (e.g. the board was still animating or the turn was
+            # ambiguous), until the budget or a manual Sync takes over.
+            self.resync_needed.emit()
+        elif self._misses == 12:
+            self.status.emit(
+                "Still can't follow the game — press “Sync from screen” or "
+                "recalibrate (check which colour is at the bottom).", "warn")
 
     def _apply_detected_move(self, move: chess.Move):
         mover = self.board.turn
@@ -207,6 +267,7 @@ class CoachWorker(QThread):
             if verdict:
                 self.verdict_ready.emit(verdict)
         self.board.push(move)
+        self._history.append(move.uci())
         if self._cache_fen != before.fen():
             self._cache_fen = None
             self._cache_candidates = None
@@ -255,6 +316,41 @@ class CoachWorker(QThread):
                                       "my_turn": False, "turn": _turn_name(self.board),
                                       "note": "Opponent to move — arrows return on your turn."})
             return
+
+        # ---- opening book (resolved before Stockfish) ----
+        opening_id = self._cfg("opening")
+        history = list(self._history)
+        selected = None
+        if opening_id:
+            selected = next((o for o in OPENINGS if o.name_id == opening_id), None)
+        in_book = False
+        next_uci = None
+        if selected is not None:
+            line = selected.moves_uci
+            if (len(history) <= len(line)
+                    and all(history[i] == line[i] for i in range(len(history)))):
+                in_book = True
+                if len(history) < len(line):
+                    next_uci = line[len(history)]
+
+        if next_uci is not None:
+            # Book path: gold BUKU arrow replaces the engine arrow, never both.
+            book_arrow = {
+                "from_sq": chess.parse_square(next_uci[:2]),
+                "to_sq": chess.parse_square(next_uci[2:4]),
+                "color": "#fbbf24",   # gold, distinct from engine label colors
+                "tag": "BUKU",
+                "weight": 1.0,
+            }
+            payload = {"arrows": [book_arrow], "candidates": [], "fen": self.board.fen(),
+                       "my_turn": self.board.turn == self.my_color(),
+                       "turn": _turn_name(self.board), "note": "",
+                       "opening": {"name": selected.name, "in_book": True,
+                                   "next_move": next_uci}}
+            self.analysis_ready.emit(payload)
+            return
+
+        # ---- engine path (existing logic, with opening info added) ----
         if self._cache_fen == self.board.fen() and self._cache_candidates:
             cands = self._cache_candidates
         else:
@@ -269,6 +365,8 @@ class CoachWorker(QThread):
             self._cache_candidates = cands
         labelled = self.engine.label_candidates(self.board, cands)
         payload = self._payload(cands, labelled)
+        payload["opening"] = {"name": selected.name if selected else None,
+                              "in_book": False, "next_move": None}
         self.analysis_ready.emit(payload)
         best = payload["candidates"][0] if payload["candidates"] else None
         if best:

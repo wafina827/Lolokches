@@ -21,10 +21,21 @@ run.bat
 
 or `python main.py`.
 
-1. A dim overlay appears: **drag a box tightly around the chess board while it
-   shows the starting position**, then pick which colour is at the bottom.
+1. A dim overlay appears: **drag a box around the chess board while it shows the
+   starting position**, then pick which colour is at the bottom. A small border,
+   coordinate strip or loose margin is trimmed automatically, even on a busy page.
 2. Templates for every piece are learned from *your* board theme and saved in
    `calibration/`. The panel shows the recognised position — check it once.
+
+**Already know the theme? Use a preset.** The calibration dialog also offers
+ready-made presets for common sites and piece sets (chess.com, lichess,
+chessnut; both orientations). With a preset nothing is learned from the screen,
+so the board may show **any position** — drag the box and the current game is
+read straight away (you are only asked whose turn it is when the position does
+not make that obvious). A preset is picked by name, and any calibration you
+already have can be stored with **“Save current calibration as a preset…”** so
+it can be reused on another site or board theme without calibrating again.
+
 3. Play. On your turn a coloured arrow points at the best move; when you move,
    a badge grades it.
 4. The panel is a dark dashboard: status, the last-move grade, engine lines and
@@ -32,14 +43,20 @@ or `python main.py`.
    with the **Board** button in the header (or the ♟ icon in the left rail).
 
 If the board already shows a game in progress, use **Sync from screen** and pick
-whose turn it is.
+whose turn it is. Sync reads several settled frames and only accepts a position
+that most of them agree on, so a piece that is still animating, the mouse
+cursor or a leaked arrow doesn't corrupt it. A position is only accepted when
+all 64 squares are readable — if every frame has a covered square it says so
+instead of silently dropping a piece. If the coach ever loses the thread
+mid-game, it re-reads the position **automatically** (no button) and continues.
 
 **Playing Black?** You do not need to do anything special: calibrate with the
 board as it is (black at the bottom if the site flips it), answer **Black** to
 the orientation question, and the coach reads it correctly. If the site flips
 the board *during* a game (or you switch sides), the flip is detected
-automatically. If a site keeps White at the bottom even when you play Black,
-set **Side = I play Black** in the panel.
+automatically and **Auto** follows the side at the bottom, so White's single
+pawn move is picked up for you. If a site keeps White at the bottom even when
+you play Black, set **Side = I play Black** in the panel.
 
 ## Building the .exe
 
@@ -98,7 +115,9 @@ Ratings are a heuristic, not chess.com's proprietary algorithm:
 ## Tips
 
 - Calibrate with the board zoomed to a comfortable size (≥ 480 px wide) and the
-  starting position. The box must contain only the board, not coordinates or ads.
+  starting position. Draw the box around the board; borders, coordinate strips
+  and page margins are found and trimmed automatically. Keep the whole board
+  inside the box, on one monitor, and make sure no window covers it.
 - If ratings stop updating: press **Sync from screen**. Sync waits for the board
   to stop animating and agrees on the position across several frames, so it either
   reads the real position or tells you what is wrong (black capture, board
@@ -119,7 +138,7 @@ Ratings are a heuristic, not chess.com's proprietary algorithm:
 ## Development
 
 ```
-python -m pytest tests -q     # 62 headless tests: ratings, tracking, recognition, capture, GUI, worker thread
+python -m pytest tests -q     # 114 headless tests: ratings, tracking, recognition, capture, sync/resolver, GUI, worker thread
 python main.py --demo         # print Stockfish's top lines, no GUI
 ```
 

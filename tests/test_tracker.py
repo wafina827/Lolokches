@@ -124,3 +124,12 @@ def test_fen_infers_castling_rights_after_rook_moves():
     fen = fen_from_placement(observed_from_board(board), chess.WHITE)
     assert "K" in fen.split()[2] and "k" in fen.split()[2]
     assert "Q" not in fen.split()[2] and "q" not in fen.split()[2]
+
+
+def test_a_single_noisy_square_on_the_current_position_counts_as_unchanged():
+    board = chess.Board()
+    observed = observed_from_board(board)
+    observed[chess.D5] = chess.Piece(chess.KNIGHT, chess.BLACK)
+    result = infer(board, observed, max_diff=1)
+    assert not result and result.reason == "unchanged"
+    assert not infer(board, observed, max_diff=0)
