@@ -11,6 +11,8 @@ import os
 import sys
 import time
 
+CURRENT_VERSION = "1.0.0"
+
 import chess
 import numpy as np
 from PySide6.QtCore import QObject, QPoint, QRect, QTimer, Qt
@@ -28,6 +30,7 @@ from chess_overlay.screens import (logical_rect_to_physical,
                                    physical_rect_to_logical)
 from chess_overlay.tracker import (OBS_UNKNOWN, board_from_observed,
                                    square_diff)
+from chess_overlay.updater import UpdateChecker, UpdateDialog
 from chess_overlay.worker import CoachWorker
 
 BASE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False)
@@ -41,6 +44,9 @@ DEFAULT_ENGINE = (EXTERNAL_ENGINE if os.path.exists(EXTERNAL_ENGINE)
                   else BUNDLED_ENGINE)
 CALIB_PATH = os.path.join(BASE, "calibration", "board")
 POLL_MS = 220
+# JSON manifest for the in-app update prompt (see chess_overlay/updater.py).
+# Empty by default: no manifest configured means no update check and no modal.
+UPDATE_URL = os.environ.get("CSC_UPDATE_URL", "").strip()
 
 
 def _overlaps(x, y, w, h, bx, by, bw, bh) -> bool:
@@ -91,6 +97,8 @@ class CoachApp(QObject):
         self._last_fen = chess.Board().fen()
         self._auto_sync_at = 0.0
         self._resync_times: list = []
+        self._update_checker = None
+        self._update_dialog = None
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._poll)
@@ -101,6 +109,7 @@ class CoachApp(QObject):
         self.panel.calibrate_requested.connect(self.start_calibration)
         self.panel.sync_requested.connect(self.sync_from_screen)
         self.panel.analyze_requested.connect(self._analyse_now)
+        self.panel.reset_requested.connect(self.reset_and_auto_sync)
         self.panel.pause_toggled.connect(self._set_paused)
         self.panel.overlay_toggled.connect(self.overlay.show_overlay)
         self.panel.settings_changed.connect(self._on_settings)
@@ -112,6 +121,49 @@ class CoachApp(QObject):
         self.overlay.show()
         self.panel.show()
         QTimer.singleShot(250, self._startup)
+        # Check for updates on startup
+        self.check_for_updates()
+
+    # ---- update checking -----------------------------------------------
+    def check_for_updates(self, manifest_url: str | None = None, fetcher=None):
+        """Check a release manifest in the background; open the modal if newer.
+
+        Returns the ``UpdateChecker`` that was started, or ``None`` when no
+        manifest URL is configured (nothing is checked and no modal appears).
+        """
+        url = (manifest_url if manifest_url is not None else UPDATE_URL) or ""
+        url = url.strip()
+        if not url:
+            return None
+        checker = UpdateChecker(self)
+        checker.available.connect(self.show_update_dialog)
+        self._update_checker = checker
+        checker.check(url, CURRENT_VERSION, fetcher=fetcher)
+        return checker
+
+    def show_update_dialog(self, info):
+        """Present the in-app update card over the panel (Later/X just close)."""
+        if self._update_dialog is not None:
+            return self._update_dialog
+        dialog = UpdateDialog(info, installer=self._launch_downloaded_update,
+                              parent=self.panel)
+
+        def _done(*_):
+            self._update_dialog = None
+        dialog.finished.connect(_done)
+        self._update_dialog = dialog
+        dialog.open()
+        return dialog
+
+    def _launch_downloaded_update(self, info, downloaded_path: str):
+        """Hand the verified download to the OS (starts the installer)."""
+        import subprocess
+        if not os.path.exists(downloaded_path):
+            raise RuntimeError("the downloaded update file is missing")
+        try:
+            subprocess.Popen([downloaded_path], cwd=os.path.dirname(downloaded_path))
+        except OSError as exc:
+            raise RuntimeError(f"could not start the downloaded update ({exc})") from exc
 
     # ---- startup / calibration -----------------------------------------
     def _startup(self):
@@ -537,6 +589,57 @@ class CoachApp(QObject):
             if board is None:
                 self.panel.set_status(
                     "Sync cancelled — the tracked board was kept.", "info")
+                return
+            self._restart_worker(board)
+            self.overlay.set_verdict(None)
+            self.panel.set_board(board, self.recognizer.flipped)
+            self.panel.set_status(f"Synced: {board.fen()}", "ok")
+            self._resync_times.clear()          # a manual sync resets the budget
+        finally:
+            self._syncing = False
+
+    def reset_and_auto_sync(self):
+        """Reset the chessboard to starting position, then auto-sync from screen.
+
+        Useful when the tracked position gets out of sync with the actual board.
+        Resets the internal board state, then captures the current screen position
+        and updates the worker and panel accordingly.
+        """
+        if self.recognizer is None:
+            self.panel.set_status(
+                "Calibrate first — there is no board to reset yet.", "warn")
+            return
+        # Reset the worker's internal board to the starting position
+        self.worker.reset_board(chess.Board())
+        self.panel.set_status("Board reset — syncing from screen…", "info")
+        # Perform sync from screen (reuse the sync logic)
+        if self.worker is not None:
+            reference = None
+            try:
+                reference = self.worker.board.copy()
+            except Exception:
+                reference = None
+        self._syncing = True
+        try:
+            self.panel.set_status("Reading the board from the screen…", "info")
+            QApplication.processEvents()
+            was_watching = self.timer.isActive()
+            if was_watching:
+                self.timer.stop()
+            try:
+                cells = self._capture_cells(self.recognizer)
+                board = self._resolve_board_from_cells(cells, reference=reference,
+                                                       allow_dialog=True)
+            except Exception as exc:
+                self.panel.set_status(f"Sync failed: {exc}", "warn")
+                return
+            finally:
+                if was_watching and self.worker is not None and not self.paused:
+                    self.timer.start(POLL_MS)
+            if board is None:
+                self.panel.set_status(
+                    "Sync cancelled — the tracked board was kept.", "info")
+                self._syncing = False
                 return
             self._restart_worker(board)
             self.overlay.set_verdict(None)

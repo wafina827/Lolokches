@@ -122,18 +122,20 @@ def test_board_html_can_mirror_for_the_black_side(app):
 def test_panel_board_toggle_hides_and_shows_the_board(app):
     panel = CoachPanel()
     assert panel.board_btn.isChecked()
-    assert panel.rail_board.isChecked()
     assert panel.overlay_chk.isChecked()
     assert panel.board_card.isVisibleTo(panel)
+    expanded_width = panel.width()
 
     panel.board_btn.setChecked(False)
     assert not panel.board_card.isVisibleTo(panel)
-    assert not panel.rail_board.isChecked()
+    assert panel.width() < expanded_width
+    assert not panel.board_btn.isChecked()
 
-    # The rail button and the header button are one toggle, not two states.
-    panel.rail_board.setChecked(True)
+    # Programmatic set_board_visible and the header button are one state.
+    panel.set_board_visible(True)
     assert panel.board_btn.isChecked()
     assert panel.board_card.isVisibleTo(panel)
+    assert panel.width() == expanded_width
 
 
 def test_panel_remembers_which_side_is_at_the_bottom(app):
@@ -157,8 +159,8 @@ def test_eval_bar_shows_white_advantage(app):
     img = _render(bar)
     filled = img.pixelColor(120, 3)
     track = img.pixelColor(195, 3)
-    assert filled.red() > 80 and filled.blue() > 120    # purple fill
-    assert track.red() < 60                             # dark unfilled track
+    assert filled.red() < 60 and filled.green() < 60    # near-black fill
+    assert track.red() > 200 and track.blue() > 200     # light grey track
 
 
 def test_panel_surfaces_best_line_and_capture_state(app):

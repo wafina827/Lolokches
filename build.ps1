@@ -29,6 +29,7 @@ $args = @(
   "--icon", "assets\coach.ico",
   "--add-binary", "engine\stockfish.exe;engine",
   "--add-data", "presets;presets",
+  "--add-data", "assets;assets",
   "--exclude-module", "tkinter",
   "--exclude-module", "PIL",
   "--exclude-module", "pyautogui",

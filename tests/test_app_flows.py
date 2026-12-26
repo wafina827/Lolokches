@@ -412,3 +412,161 @@ def test_save_current_calibration_as_preset(coach, monkeypatch, tmp_path):
     names = [p.name for p in coach.preset_mgr.list_presets()]
     assert names == ["My chess.com theme"]
     assert "saved" in coach.panel.status.text().lower()
+
+
+# ---- Reset wiring + in-app update modal -----------------------------------
+import hashlib
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def _pump_until(app, condition, timeout=8.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        app.processEvents()
+        if condition():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _update_server(routes):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            status, body = routes.get(self.path, (404, b"not found"))
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_port}"
+
+
+def test_reset_button_emits_signal_and_reaches_app_handler(coach, qapp):
+    emitted = []
+    coach.panel.reset_requested.connect(lambda: emitted.append(1))
+    coach.recognizer = None
+    coach.panel.reset_btn.click()
+    qapp.processEvents()
+    assert emitted == [1]
+    # The app's reset_and_auto_sync ran (it reports the missing calibration).
+    assert "calibrate first" in coach.panel.status.text().lower()
+
+    # The panel must not swallow the request itself (it has no worker).
+    coach.panel.reset_board_requested()
+    assert emitted == [1, 1]
+
+
+def test_reset_without_calibration_reports_status_and_does_not_raise(coach, qapp):
+    coach.recognizer = None
+    coach.panel.reset_btn.click()
+    qapp.processEvents()
+    assert "calibrate first" in coach.panel.status.text().lower()
+
+
+def test_no_update_modal_at_startup_without_manifest(coach, qapp, monkeypatch):
+    monkeypatch.setattr(app_main, "UPDATE_URL", "")
+    assert coach._update_dialog is None
+    assert coach.check_for_updates() is None
+    qapp.processEvents()
+    assert coach._update_dialog is None
+
+
+def test_check_for_updates_shows_modal_downloads_and_installs(coach, qapp, monkeypatch):
+    payload = b"MZ fake installer payload"
+    digest = hashlib.sha256(payload).hexdigest()
+    manifest = json.dumps({
+        "version": "1.4.2",
+        "notes": "Faster board sync, improved engine arrows, and bug fixes.",
+        "url": "files/ChessScreenCoach.exe",
+        "sha256": digest,
+        "whats_new": "notes.html",
+    }).encode()
+    server, base = _update_server({
+        "/updates/manifest.json": (200, manifest),
+        "/updates/files/ChessScreenCoach.exe": (200, payload),
+    })
+    try:
+        checker = coach.check_for_updates(base + "/updates/manifest.json")
+        assert checker is not None
+        assert _pump_until(qapp, lambda: coach._update_dialog is not None)
+        dialog = coach._update_dialog
+        assert dialog.isVisible()
+        assert dialog.title_label.text() == "Update available"
+        assert dialog.version_label.text() == "v1.4.2"
+        assert "Faster board sync" in dialog.notes_label.text()
+        assert dialog.btn_later.text() == "Later"
+
+        seen = {}
+
+        def fake_installer(info, path):
+            seen["state"] = dialog.state
+            seen["status"] = dialog.status_label.text()
+            with open(path, "rb") as handle:
+                seen["bytes"] = handle.read()
+            seen["url"] = info.url
+
+        dialog.installer = fake_installer
+        dialog.btn_update.click()
+        assert dialog.state == "downloading"
+        assert dialog.status_label.text() == "Downloading..."
+        assert dialog.progress.isVisible()
+        assert not dialog.btn_update.isEnabled()
+
+        assert _pump_until(qapp, lambda: "state" in seen)
+        assert seen["state"] == "installing"
+        assert seen["status"] == "Installing..."
+        assert seen["bytes"] == payload
+        assert seen["url"] == base + "/updates/files/ChessScreenCoach.exe"
+        qapp.processEvents()
+        assert dialog.state == "done"
+        assert _pump_until(qapp, lambda: coach._update_dialog is None, 4.0)
+    finally:
+        server.shutdown()
+
+
+def test_check_for_updates_ignores_same_or_older_version(coach, qapp):
+    manifest = json.dumps({"version": app_main.CURRENT_VERSION,
+                           "notes": "current", "url": "x.exe"}).encode()
+    server, base = _update_server({"/manifest.json": (200, manifest)})
+    try:
+        coach.check_for_updates(base + "/manifest.json")
+        _pump_until(qapp, lambda: False, 0.4)
+        assert coach._update_dialog is None
+    finally:
+        server.shutdown()
+
+
+def test_update_modal_installer_failure_is_visible_and_retryable(coach, qapp):
+    payload = b"installer bytes"
+    manifest = json.dumps({"version": "1.4.2", "notes": "x",
+                           "url": "app.exe"}).encode()
+    server, base = _update_server({
+        "/manifest.json": (200, manifest),
+        "/app.exe": (200, payload),
+    })
+    try:
+        coach.check_for_updates(base + "/manifest.json")
+        assert _pump_until(qapp, lambda: coach._update_dialog is not None)
+        dialog = coach._update_dialog
+
+        def broken_installer(info, path):
+            raise RuntimeError("installer refused to start")
+
+        dialog.installer = broken_installer
+        dialog.btn_update.click()
+        assert _pump_until(qapp, lambda: dialog.state == "failed")
+        assert "installer refused to start" in dialog.status_label.text()
+        assert dialog.btn_update.text() == "Retry" and dialog.btn_update.isEnabled()
+        dialog.btn_later.click()
+        qapp.processEvents()
+        assert coach._update_dialog is None
+    finally:
+        server.shutdown()

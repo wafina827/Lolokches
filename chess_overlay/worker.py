@@ -72,7 +72,7 @@ class CoachWorker(QThread):
 
     def update_settings(self, **kwargs):
         with self.settings_lock:
-            self.settings.update({k: v for k, v in kwargs.items() if v is not None})
+            self.settings.update(kwargs)
         if "mode" in kwargs or "arrows" in kwargs or "opening" in kwargs:
             self.request_analysis()
 

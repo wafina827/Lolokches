@@ -84,7 +84,7 @@ Requires `pip install pyinstaller pillow` (already available here).
 | Arrow tag | `!!` / `!` / `Best` on the destination square |
 | Badge under board | Grade of the move just played, e.g. `??? Bad Blunder · -3.20 · loses ~3.2 pawns` |
 | Panel table | Top 4 engine lines with eval (White's view) and rating, under a thin advantage gauge |
-| Panel mini-board | What the tool currently thinks is on the board — the fastest way to spot a misread. Toggle it with **Board** in the header or the ♟ rail icon |
+| Position card | What the tool currently thinks is on the board — the fastest way to spot a misread. Toggle it with **Board** in the header: off = compact panel, on = expanded panel with the board |
 | Hotkeys | `Ctrl+Alt+O` arrows on/off · `Ctrl+Alt+B` panel on/off · `Ctrl+Alt+P` pause |
 
 Panel options: **Side** (Auto = you at the bottom / force White / Black / Both
@@ -138,7 +138,7 @@ Ratings are a heuristic, not chess.com's proprietary algorithm:
 ## Development
 
 ```
-python -m pytest tests -q     # 114 headless tests: ratings, tracking, recognition, capture, sync/resolver, GUI, worker thread
+python -m pytest tests -q     # 162 headless tests: ratings, tracking, recognition, capture, sync/resolver, GUI, worker thread, updater
 python main.py --demo         # print Stockfish's top lines, no GUI
 ```
 
@@ -146,9 +146,34 @@ Layout: `chess_overlay/engine.py` (Stockfish + ratings), `tracker.py`
 (pixels → legal moves), `recognizer.py` (templates + classification),
 `capture.py` (region checks, blank detection, frame settling), `reader.py`
 (multi-frame consensus + orientation), `worker.py` (background pipeline),
-`overlay.py` (arrows, calibration), `panel.py` (UI), `main.py` (wiring,
-settings, hotkeys). Packaging lives in `build.ps1` / `build.bat` with the icon
-generator in `assets/`. See `SPEC.md`.
+`overlay.py` (arrows, calibration), `panel.py` (UI), `icons.py` (SVG icons),
+`updater.py` (update manifest + in-app modal), `main.py` (wiring,
+settings, hotkeys). Packaging lives in `build.ps1` / `build.bat`; the icon
+generator and SVG icons live in `assets/` (bundled into the exe). See `SPEC.md`.
+
+### Updates
+
+The app ships no update server URL by default: with nothing configured it
+never checks and never shows the update modal at startup. Point
+`CSC_UPDATE_URL` at a JSON manifest to enable it:
+
+```json
+{
+  "version": "1.4.2",
+  "notes": "Faster board sync, improved engine arrows, and bug fixes.",
+  "url": "files/ChessScreenCoach.exe",
+  "sha256": "<optional sha256 of the exe>",
+  "whats_new": "notes.html"
+}
+```
+
+Relative `url` / `whats_new` values resolve against the manifest URL. When the
+manifest version is newer than `CURRENT_VERSION`, the panel shows the update
+card: **Later** / ✕ close it, **Update now** downloads with a progress bar
+then hands the file to the OS (status changes `Downloading...` →
+`Installing...`). Missing URL, failed download, checksum mismatch or a failed
+launch leave the card open with a red `Update failed: …` message and a
+**Retry** button — it never reports a success it did not observe.
 
 ## Fair play
 
