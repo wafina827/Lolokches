@@ -153,17 +153,20 @@ generator and SVG icons live in `assets/` (bundled into the exe). See `SPEC.md`.
 
 ### Updates
 
-The app ships no update server URL by default: with nothing configured it
-never checks and never shows the update modal at startup. Point
-`CSC_UPDATE_URL` at a JSON manifest to enable it:
+At startup the app checks the manifest published on `main`:
+
+`https://raw.githubusercontent.com/wafina827/Lolokches/main/manifest.json`
+
+Set `CSC_UPDATE_URL` to point at another manifest (for example a local test
+server). If the manifest cannot be fetched, the check fails silently.
 
 ```json
 {
-  "version": "1.4.2",
-  "notes": "Faster board sync, improved engine arrows, and bug fixes.",
-  "url": "files/ChessScreenCoach.exe",
-  "sha256": "<optional sha256 of the exe>",
-  "whats_new": "notes.html"
+  "version": "1.0.1",
+  "notes": "New light UI, fixed Reset button, and in-app update checks.",
+  "url": "https://github.com/wafina827/Lolokches/releases/download/v1.0.1/ChessScreenCoach.exe",
+  "sha256": "<sha256 of the release exe>",
+  "whats_new": "https://github.com/wafina827/Lolokches/releases/tag/v1.0.1"
 }
 ```
 
@@ -174,6 +177,20 @@ then hands the file to the OS (status changes `Downloading...` →
 `Installing...`). Missing URL, failed download, checksum mismatch or a failed
 launch leave the card open with a red `Update failed: …` message and a
 **Retry** button — it never reports a success it did not observe.
+
+Publishing a release (example `1.0.2`):
+
+1. Bump `CURRENT_VERSION` in `main.py`, commit and push.
+2. Run `powershell -ExecutionPolicy Bypass -File build.ps1` to build
+   `dist\ChessScreenCoach.exe`.
+3. Create a GitHub release tagged `v1.0.2` and upload the exe as asset
+   `ChessScreenCoach.exe`.
+4. Update `manifest.json` (`version`, `notes`, release asset `url`, `sha256`
+   from `Get-FileHash dist\ChessScreenCoach.exe -Algorithm SHA256`, and
+   `whats_new`), commit and push. Apps on older versions now offer the update;
+   apps already on `1.0.2` see the same version and stay quiet.
+   `tests/test_updater.py` checks that the committed manifest is valid and
+   matches `CURRENT_VERSION`.
 
 ## Fair play
 

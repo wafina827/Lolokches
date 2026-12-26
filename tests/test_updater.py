@@ -110,6 +110,28 @@ def test_fetch_manifest_over_http(qapp):
         server.shutdown()
 
 
+def test_default_update_url_is_the_published_manifest():
+    import main as app_main
+
+    assert app_main.DEFAULT_UPDATE_URL == (
+        "https://raw.githubusercontent.com/wafina827/Lolokches/main/manifest.json")
+    assert app_main.UPDATE_URL  # default is configured, not empty
+
+
+def test_repo_manifest_is_valid_and_matches_current_version():
+    import main as app_main
+
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "manifest.json")
+    with open(path, "r", encoding="utf-8") as handle:
+        info = parse_manifest(json.load(handle))
+    assert not is_newer(info.version, app_main.CURRENT_VERSION)
+    assert info.version == app_main.CURRENT_VERSION
+    assert info.url.startswith("https://github.com/wafina827/Lolokches/releases/download/")
+    assert info.notes
+    assert len(info.sha256) == 64 and all(c in "0123456789abcdef" for c in info.sha256)
+
+
 def test_modal_later_and_close_just_close(qapp):
     dialog = UpdateDialog(UpdateInfo(version="1.4.2", notes="Faster board sync"))
     dialog.show()

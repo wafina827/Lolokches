@@ -11,7 +11,7 @@ import os
 import sys
 import time
 
-CURRENT_VERSION = "1.0.0"
+CURRENT_VERSION = "1.0.1"
 
 import chess
 import numpy as np
@@ -45,8 +45,10 @@ DEFAULT_ENGINE = (EXTERNAL_ENGINE if os.path.exists(EXTERNAL_ENGINE)
 CALIB_PATH = os.path.join(BASE, "calibration", "board")
 POLL_MS = 220
 # JSON manifest for the in-app update prompt (see chess_overlay/updater.py).
-# Empty by default: no manifest configured means no update check and no modal.
-UPDATE_URL = os.environ.get("CSC_UPDATE_URL", "").strip()
+# Published on the main branch; CSC_UPDATE_URL overrides it (e.g. a test server).
+DEFAULT_UPDATE_URL = ("https://raw.githubusercontent.com/wafina827/Lolokches/"
+                      "main/manifest.json")
+UPDATE_URL = os.environ.get("CSC_UPDATE_URL", "").strip() or DEFAULT_UPDATE_URL
 
 
 def _overlaps(x, y, w, h, bx, by, bw, bh) -> bool:

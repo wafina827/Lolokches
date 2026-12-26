@@ -70,6 +70,8 @@ class DummyWorker:
 def coach(qapp, monkeypatch):
     monkeypatch.setattr(app_main, "CoachWorker", DummyWorker)
     monkeypatch.setattr(app_main.CoachApp, "_startup", lambda self: None)
+    # Keep app-level tests offline: no manifest check during construction.
+    monkeypatch.setattr(app_main, "UPDATE_URL", "")
     # Never block on a modal dialog: answer each chooser with its first item
     # (preset chooser -> full calibration; orientation -> White).
     monkeypatch.setattr(app_main.QInputDialog, "getItem",
