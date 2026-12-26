@@ -769,21 +769,13 @@ class CoachPanel(QWidget):
         self.copy_hint.setVisible(True)
         QTimer.singleShot(1500, lambda: self.copy_hint.setVisible(False))
 
-    def set_board_visible(self, visible: bool):
-        """Toggle the Position card: expanded (board) vs compact (no board)."""
-        self.board_card.setVisible(visible)
-        if self.board_btn.isChecked() != visible:
-            self.board_btn.blockSignals(True)
-            self.board_btn.setChecked(visible)
-            self.board_btn.blockSignals(False)
-        if visible:
-            if self.width() < self.EXPANDED_SIZE.width():
-                self.resize(self.EXPANDED_SIZE.width(),
-                            max(self.height(), self.EXPANDED_SIZE.height()))
-        else:
-            if self.width() > self.COMPACT_SIZE.width():
-                self.resize(self.COMPACT_SIZE.width(),
-                            max(self.height(), self.COMPACT_SIZE.height()))
+    def set_board_visible(self, visible: bool = True):
+        """Ensure the Position board is always visible as a separate panel."""
+        self.board_card.setVisible(True)
+        self.board_btn.setChecked(True)
+        if self.width() < self.EXPANDED_SIZE.width():
+            self.resize(self.EXPANDED_SIZE.width(),
+                        max(self.height(), self.EXPANDED_SIZE.height()))
         self.updateGeometry()
 
     def _fill_empty_table(self):
